@@ -3,15 +3,6 @@
 Prototipo funcional de inicio de sesión biométrico usando **WebAuthn / passkeys**.
 Backend en **Python (FastAPI + py_webauthn)** y una página web móvil.
 
-## ¿Por qué no Gradio?
-
-Ni Gradio ni ninguna página web puede leer el sensor de huella o la cámara facial
-del celular directamente (y no es deseable: la biometría nunca debe salir del
-dispositivo). El estándar que sí lo permite es **WebAuthn**: el navegador le pide
-al sistema operativo que verifique al usuario (huella, Face ID, desbloqueo facial
-o PIN) y, si es correcto, el chip seguro del teléfono firma un reto del servidor.
-El servidor sólo guarda una **llave pública**. Es lo mismo que usan Google, Apple
-y los bancos para las "passkeys".
 
 ## Estructura
 
@@ -22,7 +13,7 @@ login-biometrico/
 └── static/index.html # Interfaz móvil (registro + "Entrar con huella / Face ID")
 ```
 
-Los usuarios y credenciales se guardan en SQLite (`usuarios.db`, se crea solo).
+Los usuarios y credenciales se guardan en SQLite (`usuarios.db`, cambiar a postgresql).
 
 ## Ejecutar
 
@@ -86,22 +77,6 @@ RP_ID=algo-aleatorio.trycloudflare.com ORIGIN=https://algo-aleatorio.trycloudfla
 | Login 2 | `POST /api/login/finish` | Verifica la firma con la llave pública, actualiza el contador y abre sesión (cookie). |
 | | `GET /api/me`, `POST /api/logout` | Sesión actual / cerrar sesión. |
 
-## Antes de llevarlo a producción
-- Guardar retos y sesiones en Redis o en la BD (hoy están en memoria y se pierden al reiniciar).
-- Usar un dominio fijo con HTTPS y fijar `RP_ID` / `ORIGIN` por variables de entorno.
-- Ofrecer un método de recuperación (correo, código, segunda passkey) por si el usuario pierde el teléfono.
-- Agregar límite de intentos y CSRF si se usa junto a otros formularios.
 
-## Si la app es nativa (no web)
 
-El mismo backend sirve: las apps nativas también pueden usar passkeys
-(Android **Credential Manager**, iOS **ASAuthorization**), con lo que el servidor no cambia.
-Si sólo se quiere "desbloquear la app" con biometría local (sin validar en el servidor):
 
-- **Android (Kotlin):** `BiometricPrompt` (androidx.biometric)
-- **iOS (Swift):** `LocalAuthentication` (`LAContext.evaluatePolicy`)
-- **Flutter:** paquete `local_auth`; passkeys con `passkeys` / `credential_manager`
-- **React Native / Expo:** `expo-local-authentication`; passkeys con `react-native-passkey`
-
-Lo recomendable para un login real es passkeys (verificación en servidor), no sólo
-la biometría local, porque esta última no prueba nada al servidor por sí misma.
