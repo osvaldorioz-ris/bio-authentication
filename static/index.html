@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Login con huella o rostro</title>
+  <style>
+    :root { --c: #2f5bea; --bg: #f4f6fb; --txt: #1d2433; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--txt);
+           min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .card { background: #fff; width: 100%; max-width: 380px; border-radius: 18px; padding: 28px 24px;
+            box-shadow: 0 8px 30px rgba(0,0,0,.08); text-align: center; }
+    .icon { font-size: 56px; margin-bottom: 6px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    p.sub { color: #667; margin: 0 0 22px; font-size: 14px; }
+    input { width: 100%; font-size: 17px; padding: 14px; border: 1px solid #ccd; border-radius: 12px; margin-bottom: 12px; }
+    button { width: 100%; font-size: 17px; padding: 14px; border: 0; border-radius: 12px; margin-bottom: 10px;
+             background: var(--c); color: #fff; font-weight: 600; cursor: pointer; }
+    button.sec { background: #e8ecf8; color: var(--c); }
+    button:disabled { opacity: .5; }
+    #msg { min-height: 22px; font-size: 14px; margin-top: 8px; }
+    .err { color: #c0392b; } .ok { color: #1e8449; }
+    .hidden { display: none; }
+    small { color: #889; display: block; margin-top: 16px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <!-- Vista: no autenticado -->
+    <div id="vista-login">
+      <div class="icon">🔐</div>
+      <h1>Bienvenido</h1>
+      <p class="sub">Entra con la huella o el rostro de tu celular</p>
+
+      <button id="btn-login">👆 Entrar con huella / Face ID</button>
+
+      <hr style="border:0;border-top:1px solid #eee;margin:18px 0" />
+      <p class="sub" style="margin-bottom:10px">¿Primera vez? Registra tu biometría</p>
+      <input id="usuario" placeholder="Nombre de usuario" autocomplete="username webauthn" autocapitalize="none" />
+      <button id="btn-registro" class="sec">Registrar este celular</button>
+    </div>
+
+    <!-- Vista: autenticado -->
+    <div id="vista-app" class="hidden">
+      <div class="icon">✅</div>
+      <h1>Hola, <span id="nombre"></span></h1>
+      <p class="sub">Iniciaste sesión con la biometría de tu dispositivo.</p>
+      <button id="btn-salir" class="sec">Cerrar sesión</button>
+    </div>
+
+    <div id="msg"></div>
+    <small>La huella o el rostro nunca salen de tu celular. El servidor sólo recibe una firma criptográfica (WebAuthn / passkey).</small>
+  </div>
+
+<script>
+// ---------- base64url <-> ArrayBuffer ----------
+const b64uToBuf = (s) => {
+  s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer;
+};
+const bufToB64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+// ---------- utilidades UI ----------
+const $ = (id) => document.getElementById(id);
+const msg = (t, cls = "") => { $("msg").textContent = t; $("msg").className = cls; };
+
+async function api(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify(body || {}), credentials: "same-origin" });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `Error ${r.status}`);
+  return data;
+}
+
+function mostrarApp(usuario) {
+  $("nombre").textContent = usuario;
+  $("vista-login").classList.add("hidden");
+  $("vista-app").classList.remove("hidden");
+}
+function mostrarLogin() {
+  $("vista-app").classList.add("hidden");
+  $("vista-login").classList.remove("hidden");
+}
+
+// ---------- Registro ----------
+async function registrar() {
+  const username = $("usuario").value.trim();
+  if (!username) return msg("Escribe un nombre de usuario.", "err");
+  try {
+    msg("Preparando registro…");
+    const { flow_id, options } = await api("/api/register/start", { username });
+    const o = JSON.parse(options);
+    o.challenge = b64uToBuf(o.challenge);
+    o.user.id = b64uToBuf(o.user.id);
+    (o.excludeCredentials || []).forEach(c => c.id = b64uToBuf(c.id));
+
+    msg("Confirma con tu huella o rostro…");
+    const cred = await navigator.credentials.create({ publicKey: o });
+
+    const credential = {
+      id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type,
+      authenticatorAttachment: cred.authenticatorAttachment,
+      response: {
+        clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+        attestationObject: bufToB64u(cred.response.attestationObject),
+        transports: cred.response.getTransports ? cred.response.getTransports() : [],
+      },
+      clientExtensionResults: cred.getClientExtensionResults(),
+    };
+    const r = await api("/api/register/finish", { flow_id, credential });
+    msg("¡Registro exitoso!", "ok");
+    mostrarApp(r.username);
+  } catch (e) { msg(traducir(e), "err"); }
+}
+
+// ---------- Login ----------
+async function entrar() {
+  try {
+    msg("Preparando inicio de sesión…");
+    // Sin usuario: el celular ofrece las passkeys guardadas para este sitio.
+    const { flow_id, options } = await api("/api/login/start", {});
+    const o = JSON.parse(options);
+    o.challenge = b64uToBuf(o.challenge);
+    (o.allowCredentials || []).forEach(c => c.id = b64uToBuf(c.id));
+
+    msg("Confirma con tu huella o rostro…");
+    const cred = await navigator.credentials.get({ publicKey: o });
+
+    const credential = {
+      id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type,
+      authenticatorAttachment: cred.authenticatorAttachment,
+      response: {
+        clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+        authenticatorData: bufToB64u(cred.response.authenticatorData),
+        signature: bufToB64u(cred.response.signature),
+        userHandle: cred.response.userHandle ? bufToB64u(cred.response.userHandle) : null,
+      },
+      clientExtensionResults: cred.getClientExtensionResults(),
+    };
+    const r = await api("/api/login/finish", { flow_id, credential });
+    msg("Sesión iniciada.", "ok");
+    mostrarApp(r.username);
+  } catch (e) { msg(traducir(e), "err"); }
+}
+
+function traducir(e) {
+  if (e.name === "NotAllowedError") return "Cancelado o tiempo agotado.";
+  if (e.name === "InvalidStateError") return "Este celular ya está registrado para ese usuario.";
+  if (e.name === "SecurityError") return "Origen no seguro: abre la app por HTTPS (o localhost).";
+  if (e.name === "NotSupportedError") return "Este navegador o dispositivo no soporta biometría web.";
+  return e.message || String(e);
+}
+
+// ---------- Arranque ----------
+$("btn-registro").onclick = registrar;
+$("btn-login").onclick = entrar;
+$("btn-salir").onclick = async () => { await api("/api/logout"); mostrarLogin(); msg("Sesión cerrada."); };
+
+(async () => {
+  if (!window.PublicKeyCredential) {
+    msg("Este navegador no soporta WebAuthn. Usa Chrome (Android) o Safari (iPhone) actualizados.", "err");
+    $("btn-login").disabled = $("btn-registro").disabled = true; return;
+  }
+  if (!window.isSecureContext) {
+    msg("Necesitas abrir esta página por HTTPS (o desde localhost).", "err");
+  } else if (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable &&
+             !(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())) {
+    msg("Este dispositivo no tiene huella/rostro/PIN configurado.", "err");
+  }
+  const r = await fetch("/api/me", { credentials: "same-origin" });
+  if (r.ok) mostrarApp((await r.json()).username);
+})();
+</script>
+</body>
+</html>
